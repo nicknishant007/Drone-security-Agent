@@ -1,0 +1,9 @@
+fastapi 
+uvicorn 
+pydantic-settings 
+qdrant-client
+
+#development dependency
+pytest
+httpx
+ruff

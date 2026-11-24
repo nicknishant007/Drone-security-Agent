@@ -1,0 +1,24 @@
+[project]
+name = "backend"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.165.0",
+    "opencv-python-headless>=5.1.0.95",
+    "pydantic-settings>=2.16.3",
+    "qdrant-client>=1.20.0",
+    "ultralytics>=8.4.218",
+    "uvicorn>=0.54.0",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.28.1",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "--import-mode=importlib"
