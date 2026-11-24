@@ -1,0 +1,18 @@
+# Local configuration and secrets
+.env
+**/.env
+
+# Local model weights, databases, and generated media
+*.pt
+*.db
+*.sqlite
+*.sqlite3
+data/videos/*
+backend/outputs/
+
+# Python artifacts
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+**/.ruff_cache/
+backend/.venv/

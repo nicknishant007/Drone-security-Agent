@@ -1,12 +1,10 @@
-
 from qdrant_client import QdrantClient, models
 
 from app.core.config import settings
 
-
 FRAME_COLLECTION = "frame_observations"
 EVENT_COLLECTION = "security_events"
-SUMMARY_COLLECTION = "activity_summaries"
+SUMMARY_COLLECTION = settings.QDRANT_COLLECTION
 
 
 def ensure_payload_index(
@@ -98,6 +96,8 @@ def initialize_collections(client: QdrantClient) -> None:
             "window_start_ms": models.PayloadSchemaType.INTEGER,
             "window_end_ms": models.PayloadSchemaType.INTEGER,
             "zones": models.PayloadSchemaType.KEYWORD,
+            "status": models.PayloadSchemaType.KEYWORD,
+            "object_classes": models.PayloadSchemaType.KEYWORD,
         },
     }
 

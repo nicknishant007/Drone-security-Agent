@@ -1,4 +1,3 @@
-
 from types import SimpleNamespace
 
 import numpy as np
@@ -12,58 +11,47 @@ from app.vision.vlm_scheduler import VLMSampler
 
 
 class FakeOllamaClient:
-    """No Ollama server needed for this unit test."""
 
-    def __init__(self):
+    def __init__(self, caption="Six drones are flying in the sky."):
+        self.caption = caption
         self.calls = []
 
-    def chat(self, **kwargs):
+    def generate(self, **kwargs):
         self.calls.append(kwargs)
 
         return SimpleNamespace(
-            message=SimpleNamespace(
-                content="A person is near the entrance."
-            )
+            response=self.caption,
+            done_reason="stop",
         )
 
 
 def test_local_vlm_caption():
-    fake_client = FakeOllamaClient()
+    fake = FakeOllamaClient()
 
     provider = LocalOllamaVLMProvider(
-        model_name="moondream:1.8b",
-        client=fake_client,
+        model_name="moondream:latest",
+        client=fake,
     )
 
-    frame = np.zeros(
-        (240, 320, 3),
-        dtype=np.uint8,
-    )
+    frame = np.zeros((240, 320, 3), dtype=np.uint8)
 
     result = provider.describe(frame)
 
     assert result.status == "completed"
-    assert result.description == (
-        "A person is near the entrance."
-    )
+    assert result.description == "Six drones are flying in the sky."
 
-    request = fake_client.calls[0]
+    request = fake.calls[0]
 
-    assert request["model"] == "moondream:1.8b"
-
-    # Confirm our frame was encoded to valid JPEG bytes.
-    image_bytes = request["messages"][0]["images"][0]
-
-    assert image_bytes[:2] == b"\xff\xd8"
+    assert request["model"] == "moondream:latest"
+    assert request["prompt"] == "What can you see in this picture?"
+    assert request["options"]["num_predict"] == 100
+    assert request["images"][0][:2] == b"\xff\xd8"
 
 
 def test_mock_provider():
     provider = MockVLMProvider()
 
-    frame = np.zeros(
-        (100, 100, 3),
-        dtype=np.uint8,
-    )
+    frame = np.zeros((100, 100, 3), dtype=np.uint8)
 
     result = provider.describe(frame)
 
@@ -91,3 +79,24 @@ def test_invalid_frame():
         provider.describe(
             np.zeros((100, 100), dtype=np.uint8)
         )
+
+
+@pytest.mark.parametrize(
+    "caption",
+    [
+        "",
+        "ids: [0.31, 0.56, 0.64]",
+        "***************",
+    ],
+)
+def test_bad_caption(caption):
+    provider = LocalOllamaVLMProvider(
+        client=FakeOllamaClient(caption=caption),
+    )
+
+    frame = np.zeros((240, 320, 3), dtype=np.uint8)
+
+    result = provider.describe(frame)
+
+    assert result.status == "failed"
+    assert result.description is None

@@ -4,11 +4,20 @@ version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.165.0",
+    "google-genai>=3.6.1",
+    "langchain>=1.5.2",
+    "langchain-google-genai>=4.5.2",
+    "langgraph>=1.2.24",
+    "ollama>=0.6.3",
     "opencv-python-headless>=5.1.0.95",
     "pydantic-settings>=2.16.3",
+    "python-dotenv>=1.2.4",
     "qdrant-client>=1.20.0",
+    "rank-bm25>=0.2.2",
+    "sentence-transformers>=6.3.0",
     "ultralytics>=8.4.218",
     "uvicorn>=0.54.0",
+    "winotify>=1.1.0",
 ]
 
 [dependency-groups]

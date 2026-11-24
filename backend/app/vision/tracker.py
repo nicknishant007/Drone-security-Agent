@@ -48,6 +48,10 @@ class YoloByteTracker:
             "bus",
             "motorcycle",
             "bicycle",
+            "dog",
+            "airplane",
+            "ball",
+            "missile"
         }
 
     def track(self, frame: np.ndarray) -> list[Detection]:
