@@ -35,15 +35,8 @@ def build_pipeline():
     )
 
     store = QdrantStore(
-        url=os.getenv(
-            "QDRANT_URL",
-            "http://localhost:6333",
-        ),
-        collection_name=os.getenv(
-            "QDRANT_COLLECTION",
-            "drone_security_summaries",
-        ),
-    )
+        collection_name="drone_security_rag_test"
+        )
 
     llm = GeminiProvider()
 

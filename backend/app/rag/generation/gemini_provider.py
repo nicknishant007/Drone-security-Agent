@@ -15,7 +15,9 @@ class GeminiProvider:
             model_provider="google_genai",
             api_key=settings.GEMINI_API_KEY,
             temperature=0,
-        )
+            max_retry=1,
+            max_token=4000
+            )
 
     def generate_json(
         self,

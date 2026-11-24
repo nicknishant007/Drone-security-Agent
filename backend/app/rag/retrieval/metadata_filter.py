@@ -1,9 +1,9 @@
+
 from datetime import datetime, timezone
 
 from qdrant_client import models
 
 from app.rag.retrieval.query_parser import SearchQuery
-
 
 def iso_to_utc_ms(value: str) -> int:
     dt = datetime.fromisoformat(
@@ -12,42 +12,58 @@ def iso_to_utc_ms(value: str) -> int:
 
     if dt.tzinfo is None:
         raise ValueError(
-            "Query timestamp must include timezone offset"
+            "Timestamp must include timezone offset"
         )
 
     return int(
         dt.astimezone(timezone.utc).timestamp() * 1000
     )
 
-
 def build_metadata_filter(
     query: SearchQuery,
 ) -> models.Filter | None:
+
     conditions = []
 
-    keyword_filters = {
-        "object_classes": query.object_class,
+    # 1. Object filter: person OR truck OR car.
+    if query.object_class:
+        conditions.append(
+            models.FieldCondition(
+                key="object_classes",
+                match=models.MatchValue(
+                    value=query.object_class.lower().strip()
+                ),
+            )
+        )
+    # 2. Other exact filters.
+    exact_filters = {
         "camera_id": query.camera_id,
         "run_id": query.run_id,
         "status": query.status,
     }
 
-    for key, value in keyword_filters.items():
+    for key, value in exact_filters.items():
         if value is not None:
             conditions.append(
                 models.FieldCondition(
                     key=key,
-                    match=models.MatchValue(value=value),
+                    match=models.MatchValue(
+                        value=value
+                    ),
                 )
             )
 
+    # 3. Time-range filtering.
     start_ms = (
         iso_to_utc_ms(query.start_local)
-        if query.start_local else None
+        if query.start_local
+        else None
     )
+
     end_ms = (
         iso_to_utc_ms(query.end_local)
-        if query.end_local else None
+        if query.end_local
+        else None
     )
 
     if (
@@ -57,12 +73,11 @@ def build_metadata_filter(
     ):
         raise ValueError("Invalid time interval")
 
-    # Window overlaps the requested time interval.
     if start_ms is not None:
         conditions.append(
             models.FieldCondition(
                 key="window_end_ms",
-                range=models.Range(gte=start_ms),
+                range=models.Range(gt=start_ms),
             )
         )
 

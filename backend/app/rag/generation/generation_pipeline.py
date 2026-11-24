@@ -1,8 +1,7 @@
-
 import json
 
 from app.rag.generation.prompts import ANSWER_PROMPT
-from app.rag.retrieval.metadata_filters import (
+from app.rag.retrieval.metadata_filter import (
     build_metadata_filter
 )
 
