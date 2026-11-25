@@ -1,27 +1,34 @@
-
 import json
 
+from langchain.chat_models import init_chat_model
+from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import ValidationError
 
 from app.agents.prompts.summarizer_prompt import (
     SUMMARIZER_SYSTEM_PROMPT,
 )
 from app.agents.state import AgentState
-from app.llm.base import LLMProvider
+from app.core.config import settings
 from app.schemas.context import ContextWindow
 from app.schemas.summary import SummaryResult
 
 
 class SummarizerAgent:
     """
-    One LLM call per completed context window.
+    One Gemini call per completed context window.
 
     Sends compact aggregated evidence rather than
-    the entire ContextWindow to the local model.
+    the entire ContextWindow to the model.
     """
 
-    def __init__(self, llm: LLMProvider):
-        self.llm = llm
+    def __init__(self):
+        self.model = init_chat_model(
+            model=settings.GEMINI_MODEL,
+            model_provider="google_genai",
+            api_key=settings.GEMINI_API_KEY,
+            temperature=0,
+            max_retries=1,
+        )
 
     def summarize(
         self,
@@ -29,7 +36,7 @@ class SummarizerAgent:
     ) -> SummaryResult:
 
         # Keep the actual tracked-object IDs.
-        # Limit the number of records sent to the LLM.
+        # Limit the number of records sent to the model.
         selected_tracks = sorted(
             window.tracks,
             key=lambda t: t.detection_count,
@@ -99,11 +106,37 @@ class SummarizerAgent:
             len(user_prompt),
         )
 
-        raw_output = self.llm.generate_json(
-            system_prompt=SUMMARIZER_SYSTEM_PROMPT,
-            user_prompt=user_prompt,
-            json_schema=SummaryResult.model_json_schema(),
+        # Gemini call, same logic as before.
+        system = (
+            f"{SUMMARIZER_SYSTEM_PROMPT}\n\n"
+            "Return only a JSON object matching this schema:\n"
+            f"{json.dumps(SummaryResult.model_json_schema())}"
         )
+
+        response = self.model.invoke([
+            SystemMessage(content=system),
+            HumanMessage(content=user_prompt),
+        ])
+
+        content = response.content
+
+        if isinstance(content, list):
+            content = "".join(
+                block.get("text", "")
+                for block in content
+                if isinstance(block, dict)
+            )
+
+        raw_output = (
+            content.strip()
+            .removeprefix("```json")
+            .removeprefix("```")
+            .removesuffix("```")
+            .strip()
+        )
+
+        # Fail here if Gemini did not return valid JSON.
+        json.loads(raw_output)
 
         try:
             result = SummaryResult.model_validate_json(

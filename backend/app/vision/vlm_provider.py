@@ -10,8 +10,7 @@ from app.schemas.observations import VLMDescription
 
 
 VLM_PROMPT = (
-    "Describe visible people, vehicles, and their actions "
-    "in one short factual sentence."
+    "what can you tell me about this image? "
 )
 
 
@@ -105,7 +104,7 @@ class LocalOllamaVLMProvider:
                 images=[encoded.tobytes()],
                 options={
                     "temperature": 0,
-                    "num_predict": 160,
+                    "num_predict": 100,
                 },
             )
 

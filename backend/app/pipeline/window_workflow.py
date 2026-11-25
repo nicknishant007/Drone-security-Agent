@@ -1,11 +1,7 @@
-
 from app.agents.graph import build_agent_graph
 from app.agents.summarizer_agent import SummarizerAgent
 from app.agents.alert_agent import AlertAgent
 from app.agents.storage_agent import StorageAgent
-
-from app.llm.ollama_provider import OllamaLLMProvider
-from app.core.config import settings
 
 from app.rag.ingestion.ingestion_pipeline import (
     create_ingestion_pipeline,
@@ -20,22 +16,12 @@ class WindowWorkflow:
 
     def __init__(self):
 
-        # 1. Use the same configured Ollama model
-        # as the VLM, as requested.
-        llm = OllamaLLMProvider(
-            model_name=settings.VLM_MODEL,
-            host=settings.OLLAMA_URL,
-            timeout=180.0,
-        )
+        # Summarizer creates its own Gemini provider.
+        summarizer_agent = SummarizerAgent()
 
-        summarizer_agent = SummarizerAgent(
-            llm=llm
-        )
-
-        # 2. Alert agent.
         alert_agent = AlertAgent()
 
-        # 3. Lazy RAG ingestion.
+        # Lazy RAG ingestion.
         # No embedding model loads at graph creation.
         rag_pipeline = None
 
@@ -59,12 +45,11 @@ class WindowWorkflow:
                 metadata=metadata,
             )
 
-        # 4. Storage agent receives the RAG tool.
         storage_agent = StorageAgent(
             storage_tool=save_to_rag,
         )
 
-        # 5. Compile LangGraph once.
+        # Compile LangGraph once.
         self.graph = build_agent_graph(
             summarizer_agent=summarizer_agent,
             alert_agent=alert_agent,
