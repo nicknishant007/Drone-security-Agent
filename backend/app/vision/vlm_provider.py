@@ -1,3 +1,4 @@
+
 from datetime import datetime, timezone
 from typing import Any, Protocol
 
@@ -8,18 +9,27 @@ from ollama import Client
 from app.schemas.observations import VLMDescription
 
 
-VLM_PROMPT = "What can you see in this picture?"
+VLM_PROMPT = (
+    "Describe visible people, vehicles, and their actions "
+    "in one short factual sentence."
+)
 
 
 class VLMProvider(Protocol):
-    def describe(self, frame: np.ndarray) -> VLMDescription:
+    def describe(
+        self,
+        frame: np.ndarray,
+    ) -> VLMDescription:
         ...
 
 
 class MockVLMProvider:
     model_name = "mock"
 
-    def describe(self, frame: np.ndarray) -> VLMDescription:
+    def describe(
+        self,
+        frame: np.ndarray,
+    ) -> VLMDescription:
         return VLMDescription(
             status="skipped",
             description=None,
@@ -28,6 +38,9 @@ class MockVLMProvider:
 
 
 class LocalOllamaVLMProvider:
+    """
+    Local Moondream image understanding via Ollama.
+    """
 
     def __init__(
         self,
@@ -38,20 +51,30 @@ class LocalOllamaVLMProvider:
     ) -> None:
 
         if not model_name:
-            raise ValueError("model_name cannot be empty")
+            raise ValueError(
+                "model_name cannot be empty"
+            )
 
         if timeout <= 0:
-            raise ValueError("timeout must be positive")
+            raise ValueError(
+                "timeout must be positive"
+            )
 
         self.model_name = model_name
 
         self.client = (
             client
             if client is not None
-            else Client(host=host, timeout=timeout)
+            else Client(
+                host=host,
+                timeout=timeout,
+            )
         )
 
-    def describe(self, frame: np.ndarray) -> VLMDescription:
+    def describe(
+        self,
+        frame: np.ndarray,
+    ) -> VLMDescription:
 
         if (
             not isinstance(frame, np.ndarray)
@@ -60,7 +83,8 @@ class LocalOllamaVLMProvider:
             or frame.dtype != np.uint8
         ):
             raise ValueError(
-                "Expected BGR uint8 frame with shape (H, W, 3)"
+                "Expected BGR uint8 frame "
+                "with shape (H, W, 3)"
             )
 
         success, encoded = cv2.imencode(
@@ -70,31 +94,51 @@ class LocalOllamaVLMProvider:
         )
 
         if not success:
-            raise RuntimeError("JPEG encoding failed")
+            raise RuntimeError(
+                "JPEG encoding failed"
+            )
 
         try:
-            # IMPORTANT CHANGE: generate() instead of chat()
             response = self.client.generate(
                 model=self.model_name,
                 prompt=VLM_PROMPT,
                 images=[encoded.tobytes()],
                 options={
-                    "temperature": 0.2,
-                    "num_predict": 100,
+                    "temperature": 0,
+                    "num_predict": 160,
                 },
             )
 
-            # generate() returns response.response
-            description = (response.response or "").strip()
+            description = (
+                response.response or ""
+            ).strip()
 
             if not description:
-                raise ValueError("Empty caption")
+                print(
+                    "[VLM DEBUG]",
+                    "model=", self.model_name,
+                    "done_reason=",
+                    getattr(response, "done_reason", None),
+                    "eval_count=",
+                    getattr(response, "eval_count", None),
+                )
+
+                raise ValueError(
+                    "Empty caption"
+                )
 
             if description.lower().startswith("ids:"):
-                raise ValueError("Malformed caption")
+                raise ValueError(
+                    "Malformed caption"
+                )
 
             if set(description) == {"*"}:
-                raise ValueError("Invalid caption")
+                raise ValueError(
+                    "Invalid caption"
+                )
+
+            # Avoid storing excessively long captions.
+            description = description[:500]
 
             return VLMDescription(
                 status="completed",
@@ -104,7 +148,10 @@ class LocalOllamaVLMProvider:
             )
 
         except Exception as exc:
-            print(f"VLM error: {exc}")
+            print(
+                f"VLM error: "
+                f"{type(exc).__name__}: {exc}"
+            )
 
             return VLMDescription(
                 status="failed",

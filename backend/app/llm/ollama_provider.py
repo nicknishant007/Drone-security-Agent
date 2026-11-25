@@ -7,9 +7,9 @@ from ollama import Client
 
 class OllamaLLMProvider:
     """
-    Local Ollama text LLM provider.
+    Local Ollama provider for structured text generation.
 
-    Generates JSON using an explicitly supplied schema.
+    Uses generate() with a JSON schema.
     """
 
     def __init__(
@@ -22,11 +22,18 @@ class OllamaLLMProvider:
         if not model_name:
             raise ValueError("LLM model name is required")
 
+        if timeout <= 0:
+            raise ValueError("timeout must be positive")
+
         self.model_name = model_name
 
-        self.client = client or Client(
-            host=host,
-            timeout=timeout,
+        self.client = (
+            client
+            if client is not None
+            else Client(
+                host=host,
+                timeout=timeout,
+            )
         )
 
     def generate_json(
@@ -36,31 +43,51 @@ class OllamaLLMProvider:
         json_schema: dict[str, Any],
     ) -> str:
 
-        response = self.client.chat(
+        prompt = (
+            f"{system_prompt}\n\n"
+            "TASK:\n"
+            f"{user_prompt}\n\n"
+            "Return only a valid JSON object matching "
+            "the required schema. "
+            "No Markdown or additional explanation."
+        )
+
+        response = self.client.generate(
             model=self.model_name,
-            messages=[
-                {
-                    "role": "system",
-                    "content": system_prompt,
-                },
-                {
-                    "role": "user",
-                    "content": user_prompt,
-                },
-            ],
+            prompt=prompt,
             format=json_schema,
             options={
                 "temperature": 0,
-                "num_predict": 1024,
+                "num_ctx": 8192,
+                "num_predict": 768,
             },
         )
 
-        content = response.message.content
+        content = (
+            response.response or ""
+        ).strip()
 
-        if not content or not content.strip():
-            raise ValueError("LLM returned empty output")
+        if not content:
+            raise ValueError(
+                "Summarizer LLM returned empty output"
+            )
 
-        # Check that the response is valid JSON.
-        json.loads(content)
+        try:
+            parsed = json.loads(content)
+
+        except json.JSONDecodeError as exc:
+            print(
+                "[LLM ERROR] Invalid output:",
+                content[:500],
+            )
+
+            raise ValueError(
+                "Summarizer LLM returned invalid JSON"
+            ) from exc
+
+        if not isinstance(parsed, dict):
+            raise ValueError(
+                "Summarizer output must be a JSON object"
+            )
 
         return content
