@@ -2,9 +2,9 @@ from app.agents.graph import build_agent_graph
 from app.agents.summarizer_agent import SummarizerAgent
 from app.agents.alert_agent import AlertAgent
 from app.agents.storage_agent import StorageAgent
-
+    
 from app.rag.ingestion.ingestion_pipeline import (
-    create_ingestion_pipeline,
+    create_ingestion_pipeline
 )
 
 

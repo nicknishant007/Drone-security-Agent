@@ -1,4 +1,3 @@
-
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
@@ -6,8 +5,7 @@ from uuid import UUID
 from app.ingestion.video_source import VideoFrame
 from app.schemas.observations import (
     FrameObservation,
-    VLMDescription,
-)
+    VLMDescription)
 from app.simulation.telemetry import TelemetrySimulator
 
 

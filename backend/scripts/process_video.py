@@ -7,7 +7,6 @@ from app.context.context_manager import ContextManager
 from app.core.config import settings
 from app.ingestion.video_source import VideoSource
 from app.pipeline.frame_processor import FrameProcessor
-from app.pipeline.window_workflow import WindowWorkflow
 from app.simulation.telemetry import TelemetrySimulator
 from app.storage.frame_index import SQLiteFrameIndex
 from app.vision.tracker import YoloByteTracker
@@ -18,11 +17,9 @@ from app.vision.vlm_provider import (
 from app.vision.vlm_scheduler import VLMSampler
 
 
-def display_context_window(window, window_number: int) -> None:
-    """Print the aggregated observations in a completed window."""
-
+def display_context_window(window, number: int) -> None:
     print("\n" + "=" * 70)
-    print(f"CONTEXT WINDOW #{window_number}")
+    print(f"CONTEXT WINDOW #{number}")
     print("=" * 70)
 
     print(f"Window ID: {window.window_id}")
@@ -58,11 +55,6 @@ def display_context_window(window, window_number: int) -> None:
             f"Detections: {track.detection_count}"
         )
 
-    if len(window.tracks) > 10:
-        print(
-            f"  ... and {len(window.tracks) - 10} more tracks"
-        )
-
     print("\nVLM DESCRIPTIONS:")
     for caption in window.vlm_captions:
         print(
@@ -75,38 +67,39 @@ def display_context_window(window, window_number: int) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Process and analyze a drone-security video"
+        description="Process drone-security video"
     )
 
-    parser.add_argument(
-        "video_path",
-        help="Path to the input video",
-    )
+    parser.add_argument("video_path")
 
     parser.add_argument(
         "--fps",
         type=float,
         default=3.0,
-        help="Sampled frames per video second",
     )
 
     parser.add_argument(
         "--max-frames",
         type=int,
         default=None,
-        help="Optional frame limit. Omit for full video.",
     )
 
     parser.add_argument(
         "--window-seconds",
         type=int,
         default=None,
-        help="Context window size; overrides settings.",
     )
 
     parser.add_argument(
         "--run-id",
-        help="Optional run UUID",
+        type=UUID,
+        default=None,
+    )
+
+    parser.add_argument(
+        "--enable-graph",
+        action="store_true",
+        help="Enable LangGraph, alerts, Gemini and Qdrant ingestion",
     )
 
     args = parser.parse_args()
@@ -142,17 +135,16 @@ def main() -> None:
     )
 
     run_id = (
-        UUID(args.run_id)
-        if args.run_id
+        args.run_id
+        if args.run_id is not None
         else uuid5(NAMESPACE_URL, stable_identity)
     )
 
-    # Simulated start time, not actual video recording time.
     recording_start = datetime.now(UTC)
 
-    # ---------------------------------------------------
-    # STEP 1: Initialize computer-vision components
-    # ---------------------------------------------------
+    # -------------------------------------------
+    # 1. Vision components
+    # -------------------------------------------
 
     tracker = YoloByteTracker(
         model_path="yolo11n.pt",
@@ -172,10 +164,8 @@ def main() -> None:
             host=settings.OLLAMA_URL,
             timeout=settings.VLM_TIMEOUT_SECONDS,
         )
-
     elif settings.VLM_PROVIDER == "mock":
         vlm = MockVLMProvider()
-
     else:
         raise ValueError(
             f"Unsupported VLM provider: {settings.VLM_PROVIDER}"
@@ -196,37 +186,53 @@ def main() -> None:
         recording_start_utc=recording_start,
     )
 
-    # ---------------------------------------------------
-    # STEP 2: Initialize context and storage components
-    # ---------------------------------------------------
-
-    context = ContextManager(
-        window_seconds=window_seconds
-    )
+    # -------------------------------------------
+    # 2. Frame index and Context Manager
+    # -------------------------------------------
 
     frame_index = SQLiteFrameIndex(
         settings.FRAME_INDEX_DB_URL
     )
 
-    # ---------------------------------------------------
-    # STEP 3: Initialize LangGraph exactly once
-    # ---------------------------------------------------
+    context = ContextManager(
+        window_seconds=window_seconds
+    )
 
-    workflow = WindowWorkflow()
+    # -------------------------------------------
+    # 3. Optional LangGraph
+    # -------------------------------------------
+
+    workflow = None
+
+    if args.enable_graph:
+        # Import only when requested.
+        from app.pipeline.window_workflow import WindowWorkflow
+        workflow = WindowWorkflow()
+
+    # -------------------------------------------
+    # 4. Counters
+    # -------------------------------------------
 
     observations = 0
+    total_detections = 0
+
+    vlm_completed = 0
+    vlm_failed = 0
+    vlm_skipped = 0
+
     windows = 0
     total_window_frames = 0
+
     workflow_successes = 0
     workflow_failures = 0
     storage_saved = 0
     storage_failed = 0
 
+    # -------------------------------------------
+    # 5. Context window handler
+    # -------------------------------------------
+
     def process_completed_window(window) -> None:
-        """
-        Execute the graph for one completed window.
-        Used for both regular and EOF-flushed windows.
-        """
         nonlocal windows
         nonlocal total_window_frames
         nonlocal workflow_successes
@@ -237,22 +243,25 @@ def main() -> None:
         windows += 1
         total_window_frames += window.frame_count
 
-        display_context_window(
-            window,
-            window_number=windows,
-        )
+        display_context_window(window, windows)
+
+        if workflow is None:
+            print(
+                "[GRAPH DISABLED] "
+                "SQLite and Context Manager ran successfully"
+            )
+            return
 
         try:
             final_state = workflow.execute(window)
             workflow_successes += 1
 
-            storage_result = final_state.get(
-                "storage_result"
-            ) or {}
+            storage_result = (
+                final_state.get("storage_result") or {}
+            )
 
             storage_status = storage_result.get(
-                "status",
-                "unknown",
+                "status", "unknown"
             )
 
             if storage_status == "saved":
@@ -267,12 +276,6 @@ def main() -> None:
                 f"storage={storage_status}"
             )
 
-            if storage_status != "saved":
-                print(
-                    "[STORAGE WARNING]",
-                    storage_result,
-                )
-
         except Exception as exc:
             workflow_failures += 1
 
@@ -282,22 +285,23 @@ def main() -> None:
                 f"error={type(exc).__name__}: {exc}"
             )
 
-    # ---------------------------------------------------
-    # STEP 4: Process the video frame by frame
-    # ---------------------------------------------------
+    # -------------------------------------------
+    # 6. Process video
+    # -------------------------------------------
 
     print("\n" + "=" * 70)
-    print("DRONE SECURITY - END-TO-END PIPELINE")
+    print("DRONE SECURITY - VIDEO PIPELINE")
     print("=" * 70)
-
     print(f"Video: {video_path}")
     print(f"Run ID: {run_id}")
     print(f"Camera ID: {camera_id}")
     print(f"Recording start (simulated): {recording_start}")
     print(f"Processing FPS: {args.fps}")
-    print(f"Context window: {window_seconds} seconds")
+    print(f"Context window: {window_seconds}s")
+    print(f"VLM interval: {settings.VLM_INTERVAL_SECONDS}s")
     print(f"Max frames: {args.max_frames or 'Entire video'}")
     print(f"VLM provider: {settings.VLM_PROVIDER}")
+    print(f"LangGraph: {'ENABLED' if workflow else 'DISABLED'}")
     print("=" * 70)
 
     with VideoSource(
@@ -310,23 +314,39 @@ def main() -> None:
 
         for packet in source.frames():
 
-            # OpenCV -> YOLO -> VLM -> Telemetry.
+            # One processing pass creates the complete observation.
             observation = processor.process(packet)
 
             observations += 1
+            total_detections += len(observation.detections)
 
-            # Save searchable frame observations to SQLite.
+            if observation.vlm.status == "completed":
+                vlm_completed += 1
+
+                if observation.vlm.description:
+                    print(
+                        f"\n[VLM CAPTION] "
+                        f"{observation.video_offset_ms / 1000:.1f}s: "
+                        f"{observation.vlm.description}"
+                    )
+
+            elif observation.vlm.status == "failed":
+                vlm_failed += 1
+
+            else:
+                vlm_skipped += 1
+
+            # BRANCH A: Save full observation to SQLite.
+            # Includes YOLO detections, ByteTrack IDs, VLM and telemetry.
             frame_index.save_frame(observation)
 
-            # Add current observation to its context window.
+            # BRANCH B: Aggregate the same observation for LangGraph.
             completed_windows = context.add(observation)
 
-            # Run LangGraph when a window is completed.
             for window in completed_windows:
                 process_completed_window(window)
 
-            # Lightweight progress logging.
-            if observations % 30 == 0:
+            if observations % 10 == 0:
                 print(
                     f"[PROGRESS] "
                     f"Frames={observations} | "
@@ -342,9 +362,9 @@ def main() -> None:
                 print("\nFrame limit reached.")
                 break
 
-    # ---------------------------------------------------
-    # STEP 5: Flush final partial window
-    # ---------------------------------------------------
+    # -------------------------------------------
+    # 7. Flush remaining context
+    # -------------------------------------------
 
     remaining_windows = context.flush(
         run_id=run_id,
@@ -354,44 +374,100 @@ def main() -> None:
     for window in remaining_windows:
         process_completed_window(window)
 
-    # ---------------------------------------------------
-    # STEP 6: Final verification
-    # ---------------------------------------------------
+    # -------------------------------------------
+    # 8. Verify SQLite storage
+    # -------------------------------------------
+
+    with frame_index._connect() as db:
+        persisted_frames = db.execute(
+            """
+            SELECT COUNT(*)
+            FROM frames
+            WHERE run_id = ? AND camera_id = ?
+            """,
+            (str(run_id), camera_id),
+        ).fetchone()[0]
+
+        persisted_detections = db.execute(
+            """
+            SELECT COUNT(*)
+            FROM detections
+            WHERE run_id = ? AND camera_id = ?
+            """,
+            (str(run_id), camera_id),
+        ).fetchone()[0]
+
+        persisted_captions = db.execute(
+            """
+            SELECT COUNT(*)
+            FROM frames
+            WHERE run_id = ? AND camera_id = ?
+              AND json_extract(
+                  payload, '$.vlm.status'
+              ) = 'completed'
+            """,
+            (str(run_id), camera_id),
+        ).fetchone()[0]
+
+    # -------------------------------------------
+    # 9. Final summary
+    # -------------------------------------------
 
     print("\n" + "=" * 70)
     print("VIDEO PROCESSING SUMMARY")
     print("=" * 70)
 
     print(f"Run ID: {run_id}")
-    print(f"Camera ID: {camera_id}")
-
     print(f"Processed observations: {observations}")
-    print(f"Frames in context windows: {total_window_frames}")
+    print(f"Total YOLO detections: {total_detections}")
+    print(f"VLM completed: {vlm_completed}")
+    print(f"VLM failed: {vlm_failed}")
+    print(f"VLM skipped: {vlm_skipped}")
+
+    print(f"SQLite frames stored: {persisted_frames}")
+    print(f"SQLite detections stored: {persisted_detections}")
+    print(f"SQLite VLM captions stored: {persisted_captions}")
+
     print(f"Context windows processed: {windows}")
+    print(f"Frames in context windows: {total_window_frames}")
 
-    print(f"Graph executions succeeded: {workflow_successes}")
-    print(f"Graph executions failed: {workflow_failures}")
-
-    print(f"Qdrant summaries saved: {storage_saved}")
-    print(f"Qdrant storage unsuccessful: {storage_failed}")
+    if workflow is not None:
+        print(f"Graph executions succeeded: {workflow_successes}")
+        print(f"Graph executions failed: {workflow_failures}")
+        print(f"Qdrant summaries saved: {storage_saved}")
+        print(f"Qdrant storage unsuccessful: {storage_failed}")
+    else:
+        print("LangGraph: DISABLED")
+        print("Qdrant ingestion: DISABLED")
 
     print(f"SQLite database: {frame_index.path}")
 
     if observations == total_window_frames:
-        print("PASS: Every processed frame was included.")
+        print("PASS: Every frame included in context windows.")
+    else:
+        print("FAIL: Context frame accounting mismatch.")
+
+    # This comparison assumes a fresh run ID.
+    if persisted_frames == observations:
+        print("PASS: SQLite frame count matches processed frames.")
     else:
         print(
-            "FAIL: Frame count mismatch! "
-            f"Difference={observations - total_window_frames}"
+            "WARNING: SQLite frame count differs. "
+            "The run ID may contain previous processing results."
         )
 
-    if windows == workflow_successes and storage_saved == windows:
-        print("PASS: All windows summarized and stored.")
+    if persisted_detections == total_detections:
+        print("PASS: SQLite detection count matches.")
     else:
         print(
-            "WARNING: Some windows were not "
-            "summarized or stored successfully."
+            "WARNING: Detection count differs. "
+            "Check duplicate tracking IDs or reused run IDs."
         )
+
+    if persisted_captions == vlm_completed:
+        print("PASS: SQLite VLM captions match.")
+    else:
+        print("WARNING: SQLite VLM count differs.")
 
     print("=" * 70)
 
