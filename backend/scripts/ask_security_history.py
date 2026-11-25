@@ -23,6 +23,7 @@ from app.rag.generation.gemini_provider import (
 from app.rag.generation.generation_pipeline import (
     RAGGenerationPipeline,
 )
+from app.core.config import settings
 
 
 def build_pipeline():
@@ -35,7 +36,8 @@ def build_pipeline():
     )
 
     store = QdrantStore(
-        collection_name="drone_security_rag_test"
+            url=settings.QDRANT_URL,
+            collection_name=settings.QDRANT_COLLECTION,
         )
 
     llm = GeminiProvider()

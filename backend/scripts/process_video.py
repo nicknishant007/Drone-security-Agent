@@ -1,4 +1,6 @@
 import argparse
+from statistics import mean
+from time import perf_counter
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -7,6 +9,7 @@ from app.context.context_manager import ContextManager
 from app.core.config import settings
 from app.ingestion.video_source import VideoSource
 from app.pipeline.frame_processor import FrameProcessor
+from app.pipeline.window_workflow import WindowWorkflow
 from app.simulation.telemetry import TelemetrySimulator
 from app.storage.frame_index import SQLiteFrameIndex
 from app.vision.tracker import YoloByteTracker
@@ -96,12 +99,6 @@ def main() -> None:
         default=None,
     )
 
-    parser.add_argument(
-        "--enable-graph",
-        action="store_true",
-        help="Enable LangGraph, alerts, Gemini and Qdrant ingestion",
-    )
-
     args = parser.parse_args()
 
     if args.fps <= 0:
@@ -141,6 +138,7 @@ def main() -> None:
     )
 
     recording_start = datetime.now(UTC)
+    run_started = perf_counter()
 
     # -------------------------------------------
     # 1. Vision components
@@ -199,15 +197,10 @@ def main() -> None:
     )
 
     # -------------------------------------------
-    # 3. Optional LangGraph
+    # 3. LangGraph enabled automatically for every completed window
     # -------------------------------------------
 
-    workflow = None
-
-    if args.enable_graph:
-        # Import only when requested.
-        from app.pipeline.window_workflow import WindowWorkflow
-        workflow = WindowWorkflow()
+    workflow = WindowWorkflow()
 
     # -------------------------------------------
     # 4. Counters
@@ -228,6 +221,12 @@ def main() -> None:
     storage_saved = 0
     storage_failed = 0
 
+    # Wall-clock duration samples (seconds).
+    frame_processing_times = []
+    sqlite_save_times = []
+    context_add_times = []
+    graph_execution_times = []
+
     # -------------------------------------------
     # 5. Context window handler
     # -------------------------------------------
@@ -245,13 +244,7 @@ def main() -> None:
 
         display_context_window(window, windows)
 
-        if workflow is None:
-            print(
-                "[GRAPH DISABLED] "
-                "SQLite and Context Manager ran successfully"
-            )
-            return
-
+        graph_started = perf_counter()
         try:
             final_state = workflow.execute(window)
             workflow_successes += 1
@@ -284,6 +277,10 @@ def main() -> None:
                 f"window={window.window_id} "
                 f"error={type(exc).__name__}: {exc}"
             )
+        finally:
+            elapsed = perf_counter() - graph_started
+            graph_execution_times.append(elapsed)
+            print(f"[LATENCY] LangGraph + downstream work: {elapsed:.3f}s")
 
     # -------------------------------------------
     # 6. Process video
@@ -301,7 +298,7 @@ def main() -> None:
     print(f"VLM interval: {settings.VLM_INTERVAL_SECONDS}s")
     print(f"Max frames: {args.max_frames or 'Entire video'}")
     print(f"VLM provider: {settings.VLM_PROVIDER}")
-    print(f"LangGraph: {'ENABLED' if workflow else 'DISABLED'}")
+    print("LangGraph: ENABLED (automatic)")
     print("=" * 70)
 
     with VideoSource(
@@ -314,8 +311,10 @@ def main() -> None:
 
         for packet in source.frames():
 
-            # One processing pass creates the complete observation.
+            # Measures YOLO + tracking + sampled VLM + telemetry, together.
+            frame_started = perf_counter()
             observation = processor.process(packet)
+            frame_processing_times.append(perf_counter() - frame_started)
 
             observations += 1
             total_detections += len(observation.detections)
@@ -338,10 +337,14 @@ def main() -> None:
 
             # BRANCH A: Save full observation to SQLite.
             # Includes YOLO detections, ByteTrack IDs, VLM and telemetry.
+            sqlite_started = perf_counter()
             frame_index.save_frame(observation)
+            sqlite_save_times.append(perf_counter() - sqlite_started)
 
             # BRANCH B: Aggregate the same observation for LangGraph.
+            context_started = perf_counter()
             completed_windows = context.add(observation)
+            context_add_times.append(perf_counter() - context_started)
 
             for window in completed_windows:
                 process_completed_window(window)
@@ -436,9 +439,6 @@ def main() -> None:
         print(f"Graph executions failed: {workflow_failures}")
         print(f"Qdrant summaries saved: {storage_saved}")
         print(f"Qdrant storage unsuccessful: {storage_failed}")
-    else:
-        print("LangGraph: DISABLED")
-        print("Qdrant ingestion: DISABLED")
 
     print(f"SQLite database: {frame_index.path}")
 
@@ -469,6 +469,42 @@ def main() -> None:
     else:
         print("WARNING: SQLite VLM count differs.")
 
+    print("=" * 70)
+
+    # Wall-clock measurements, NOT simulated video time or live alert SLA.
+    total_wall = perf_counter() - run_started
+    video_span_seconds = (
+        observation.video_offset_ms / 1000
+        if observations else 0.0
+    )
+    print("\n" + "=" * 70)
+    print("WALL-CLOCK LATENCY REPORT")
+    print("=" * 70)
+
+    def report(name: str, samples: list[float]) -> None:
+        if not samples:
+            print(f"{name}: no samples")
+            return
+        ordered = sorted(samples)
+        p95 = ordered[max(0, (95 * len(ordered) + 99) // 100 - 1)]
+        print(
+            f"{name}: count={len(samples)} "
+            f"avg={mean(samples):.3f}s "
+            f"p95={p95:.3f}s "
+            f"max={max(samples):.3f}s "
+            f"total={sum(samples):.3f}s"
+        )
+
+    report("Frame processor (YOLO + sampled VLM)", frame_processing_times)
+    report("SQLite save per frame", sqlite_save_times)
+    report("Context add per frame", context_add_times)
+    report("LangGraph + alert/storage per window", graph_execution_times)
+    print(f"Total script wall time: {total_wall:.3f}s")
+    print(f"Last sampled video offset: {video_span_seconds:.3f}s")
+    print(
+        "NOTE: This measures processing time on your PC. "
+        "It is NOT a live incident-to-alert latency measurement."
+    )
     print("=" * 70)
 
 
