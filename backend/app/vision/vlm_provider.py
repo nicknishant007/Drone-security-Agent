@@ -10,7 +10,8 @@ from app.schemas.observations import VLMDescription
 
 
 VLM_PROMPT = (
-    "what can you tell me about this image? "
+    "What can you tell me about this image? "
+    "If a person or object come around the drone means it a danger situation"
 )
 
 
